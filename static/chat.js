@@ -5,8 +5,10 @@
  *   password ("Lock a key" in ⚙ Settings → repo secret GEMINI_KEY_LOCKED) and only unlocked by Sign in
  *   (Engine.unlock). Signed out, the chat button doesn't appear. The key is sent to Google in a request
  *   header, never in a URL, and is never in plain text in the website or the repo.
- * - Each question goes to Google together with the report currently shown (state.view from app.js:
- *   ranks, scores, matches, maps, Leetify/FACEIT stats, roles…). Answers come only from that data.
+ * - Available on every page once signed in. Each question goes to Google with what's on screen: the
+ *   player report (state.view from app.js) or, on the front page, the tracked players. Gemini can call
+ *   two tools that run here in the browser with the site's own engine: lookup_player (any player, e.g.
+ *   to compare two) and list_tracked_players. Answers come only from that data.
  * - Answers are streamed (streamGenerateContent), so text appears as it is written. Free-tier models are
  *   often overloaded (503), out of quota (429) or just slow: every request has time limits, and the chat
  *   moves on to the next Flash model (newest first, Flash-Lite last). Thinking is set low for speed; a
@@ -19,12 +21,13 @@ const Chat = (() => {
   const FIRST_TEXT_MS = 15_000;     // no text by then: try the next model (low thinking normally answers in a few s)
   const TOTAL_MS = 150_000;         // hard cap for one answer
   const SUGGEST = ["What should I work on first?", "Which maps should I ban or pick?", "How is my recent form compared to before?", "Explain my role and playstyle."];
+  const SUGGEST_HOME = (a, b) => [a && b ? `Compare ${a} and ${b} – who is better?` : null, "Who is the strongest of the tracked players?", "Which tracked player is in the best form?"].filter(Boolean);
 
   const getKey = () => (typeof Engine !== "undefined" && Engine.geminiKey ? Engine.geminiKey() : ""); // only after Sign in
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 
-  let history = [], forData = null, busy = false, model = null, stopCtl = null;
+  let history = [], busy = false, model = null, stopCtl = null;
 
   /* ------------------------------------------------------------ Gemini --- */
   const headers = () => ({ "Content-Type": "application/json", "x-goog-api-key": getKey() });
@@ -81,6 +84,7 @@ const Chat = (() => {
     const thinking = thinkingFor(m);
     const body = thinking ? { ...payload, generationConfig: { thinkingConfig: thinking } } : payload;
     let text = "", finish = null, block = null;
+    const parts = [], calls = []; // raw reply parts (sent back unchanged – Gemini 3 signs them) and tool calls
     try {
       const r = await fetch(`${API}/models/${encodeURIComponent(m)}:streamGenerateContent?alt=sse`, { method: "POST", headers: headers(), body: JSON.stringify(body), signal: ctl.signal });
       if (!r.ok) {
@@ -108,15 +112,21 @@ const Chat = (() => {
           if (ev.promptFeedback?.blockReason) block = ev.promptFeedback.blockReason;
           const c = ev.candidates?.[0];
           if (c?.finishReason) finish = c.finishReason;
-          const piece = (c?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
-          if (piece) { text += piece; clearTimeout(firstTimer); onText(text); }
+          const got = c?.content?.parts || [];
+          if (got.length) clearTimeout(firstTimer); // something arrived (text or a tool call)
+          for (const p of got) {
+            parts.push(p);
+            if (p.functionCall) calls.push(p.functionCall);
+          }
+          const piece = got.filter((p) => !p.thought).map((p) => p.text || "").join("");
+          if (piece) { text += piece; onText(text); }
         }
       }
-      return { text: text.trim(), finish, block };
+      return { text: text.trim(), finish, block, parts, calls };
     } catch (e) {
       if (ctl.signal.aborted) {
         if (ctl.signal.reason === "stop") throw Object.assign(new Error("Stopped."), { stopped: true, partial: text.trim() });
-        if (text.trim()) return { text: text.trim(), finish: "TIMEOUT", block }; // keep what came; don't start over
+        if (text.trim()) return { text: text.trim(), finish: "TIMEOUT", block, parts: [{ text: text.trim() }], calls: [] }; // keep what came; don't start over
         throw Object.assign(new Error(`${m} didn't answer within ${FIRST_TEXT_MS / 1000} s.`), { busy: true, status: "timeout" });
       }
       if (e.status) throw e;
@@ -127,10 +137,9 @@ const Chat = (() => {
     }
   }
 
-  /** The report on screen, as compact JSON: no nulls, numbers rounded, long lists trimmed to fit. */
-  function playerData() {
-    const d = typeof state !== "undefined" ? state.view || state.data : null;
-    if (!d) return null;
+  /* ------------------------------------------------- data for the model --- */
+  /** Compact JSON of a player summary: no nulls, numbers rounded, long lists trimmed to fit `max` chars. */
+  function compact(d, max) {
     const clean = (v) => {
       if (v == null || v === "") return undefined;
       if (typeof v === "number") return Number.isFinite(v) ? Math.round(v * 100) / 100 : undefined;
@@ -139,58 +148,131 @@ const Chat = (() => {
       return v;
     };
     let out = clean(d), text = JSON.stringify(out), trimmed = null;
-    for (const cap of [100, 60, 40, 25, 15]) { // keep the newest entries of long lists until it fits
-      if (text.length <= MAX_DATA_CHARS) break;
+    for (const cap of [100, 60, 40, 25, 15, 8]) { // keep the newest entries of long lists until it fits
+      if (text.length <= max) break;
       const trim = (v) => (Array.isArray(v) ? v.slice(0, cap).map(trim) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, trim(x)])) : v);
       out = trim(clean(d)); text = JSON.stringify(out); trimmed = cap;
     }
     return { name: d.identity?.name || d.faceit?.nickname || "this player", text, trimmed };
   }
 
-  function system(p) {
-    return `You are the stats coach inside "CS2 Tracker", a website that summarises one Counter-Strike 2 player from FACEIT and Leetify data.
-Answer questions about the player below using ONLY this data. Be concrete: quote the numbers you use, compare recent form with earlier matches, and give practical CS2 advice (maps, roles, utility, aim, positioning).
-If the data doesn't contain what's asked, say so – never invent stats. Keep answers short (under ~200 words unless asked for more); use short bullet points where it helps.
-Notes on the data: "score" is a 0-100 performance score (50 ≈ average). "form.last10" vs "form.previous" compares the last 10 matches with earlier ones. Leetify ratings are relative (0 = average). Matches are newest first.${p.trimmed ? ` Long lists were cut to their newest ${p.trimmed} entries; the summary figures still cover everything.` : ""}
-Today is ${new Date().toISOString().slice(0, 10)}. The player is "${p.name}".
-
-PLAYER DATA (JSON):
-${p.text}`;
+  /** The player report on screen (null on the front page / team view). */
+  function playerOnScreen() {
+    const report = document.getElementById("report");
+    const d = typeof state !== "undefined" ? state.view || state.data : null;
+    return d && report && !report.hidden ? compact(d, MAX_DATA_CHARS) : null;
   }
 
-  /** Ask a question; onText(text) streams the answer, onStatus(msg) reports model switches. */
-  async function ask(question, onText, onStatus, stopSignal) {
-    const p = playerData();
-    if (!p) throw new Error("Look up a player first.");
-    if (forData !== p.text) { history = []; forData = p.text; } // another player (or view): fresh conversation
-    history.push({ role: "user", parts: [{ text: question }] });
+  const api_ = (path) => (typeof api === "function" ? api(path) : Engine.handle(path)); // app.js's api(): browser engine or Python server
+  let trackedCache = null;
+  async function trackedPlayers() {
+    if (trackedCache && Date.now() - trackedCache.at < 60_000) return trackedCache.list;
+    const list = ((await api_("/api/tracked")) || []).map((p) => ({ name: p.name || p.steam64, steam64: p.steam64, faceit_elo: p.elo ?? undefined, premier: p.premier ?? undefined, snapshots: p.count, last_lookup: p.last }));
+    trackedCache = { at: Date.now(), list };
+    return list;
+  }
+
+  /* -------------------------------------------------------------- tools --- */
+  // Gemini function calling: the model asks, the browser runs it with the site's own engine and the
+  // signed-in FACEIT access, and the result goes back to the model.
+  const TOOLS = [{ functionDeclarations: [
+    { name: "lookup_player",
+      description: "Load the stats summary of any CS2 player from FACEIT and Leetify: ranks, ELO, performance score, form, maps, roles, match history. Use it to compare players or to answer about a player who isn't on screen. Accepts a FACEIT nickname, a Steam64 ID or a Steam/FACEIT profile URL.",
+      parameters: { type: "object", properties: { query: { type: "string", description: "FACEIT nickname, Steam64 ID (7656119…) or profile URL" } }, required: ["query"] } },
+    { name: "list_tracked_players",
+      description: "List the players saved on this site's front page, with their latest FACEIT ELO, Premier rating and how many snapshots exist. Use it to find who the user means or to rank the tracked players.",
+      parameters: { type: "object", properties: {} } },
+  ] }];
+  const lookedUp = new Map(); // query -> result, for this conversation
+
+  async function runTool(call, onStatus) {
+    const args = call.args || {};
     try {
-      const payload = { systemInstruction: { parts: [{ text: system(p) }] }, contents: history };
-      const names = await candidates();
-      let lastErr = null;
-      for (const [i, m] of names.entries()) {
-        if (i > 0) onStatus(`${lastErr?.message || "Busy"} Trying ${m}…`);
-        for (let attempt = 0; attempt < (i === 0 ? 2 : 1); attempt++) { // the first choice gets one quick retry
-          let res;
-          try {
-            res = await streamAnswer(m, payload, onText, stopSignal);
-            if (res.retry) res = await streamAnswer(m, payload, onText, stopSignal); // without the thinking setting
-          } catch (e) {
-            if (!e.busy) throw e;
-            lastErr = e;
-            if (e.status === "timeout") break; // slow: don't wait on it again, go to the next model
-            if (attempt === 0 && i === 0) { onStatus(`${e.message} Retrying…`); await sleep(1500); }
-            continue;
-          }
-          if (!res.text) throw new Error(res.block ? `Gemini blocked the question (${res.block}).` : `Gemini returned no answer${res.finish ? ` (${res.finish})` : ""}.`);
+      if (call.name === "list_tracked_players") { onStatus("Reading the tracked players…"); return { players: await trackedPlayers() }; }
+      if (call.name === "lookup_player") {
+        const q = String(args.query || "").trim();
+        if (!q) return { error: "query is empty" };
+        if (lookedUp.has(q.toLowerCase())) return lookedUp.get(q.toLowerCase());
+        onStatus(`Looking up ${q}…`);
+        const d = await api_(`/api/player?q=${encodeURIComponent(q)}&snap=0&light=1`);
+        const p = compact(d, 60_000);
+        const res = { player: p.name, note: p.trimmed ? `long lists cut to the newest ${p.trimmed} entries` : undefined, summary: JSON.parse(p.text) };
+        lookedUp.set(q.toLowerCase(), res);
+        return res;
+      }
+      return { error: `unknown tool ${call.name}` };
+    } catch (e) { return { error: `Couldn't load that player: ${e.message}` }; }
+  }
+
+  async function system() {
+    const p = playerOnScreen();
+    let page;
+    if (p) {
+      page = `The user has this player's report open: "${p.name}".${p.trimmed ? ` Long lists were cut to their newest ${p.trimmed} entries; the summary figures still cover everything.` : ""}
+
+PLAYER ON SCREEN (JSON):
+${p.text}`;
+    } else {
+      let tracked = [];
+      try { tracked = await trackedPlayers(); } catch {}
+      page = `No player report is open – the user is on the front page. These players are tracked on the site (newest data first):
+${JSON.stringify(tracked)}`;
+    }
+    return `You are the stats coach inside "CS2 Tracker", a website that summarises Counter-Strike 2 players from FACEIT and Leetify data.
+Answer using ONLY data from this prompt or from your tools – never invent stats. Use lookup_player for any other player (e.g. to compare two players) and list_tracked_players to see who is saved on the site. When comparing, put the key numbers side by side and give a clear verdict with the reasons.
+Be concrete: quote the numbers you use, compare recent form with earlier matches, and give practical CS2 advice (maps, roles, utility, aim, positioning). Keep answers short (under ~200 words unless asked for more); use short bullet points where it helps. If a lookup fails or data is missing, say so.
+Notes on the data: "score" is a 0-100 performance score (50 ≈ average). "form.last10" vs "form.previous" compares the last 10 matches with earlier ones. Leetify ratings are relative (0 = average). Matches are newest first. When the user says "me", they usually mean the player on screen (or ask them).
+Today is ${new Date().toISOString().slice(0, 10)}.
+
+${page}`;
+  }
+
+  /** One model call with fallback over the candidate models. */
+  async function callModel(payload, onText, onStatus, stopSignal) {
+    const names = await candidates();
+    let lastErr = null;
+    for (const [i, m] of names.entries()) {
+      if (i > 0) onStatus(`${lastErr?.message || "Busy"} Trying ${m}…`);
+      for (let attempt = 0; attempt < (i === 0 ? 2 : 1); attempt++) { // the first choice gets one quick retry
+        try {
+          let res = await streamAnswer(m, payload, onText, stopSignal);
+          if (res.retry) res = await streamAnswer(m, payload, onText, stopSignal); // without the thinking setting
           model = m;
-          const text = res.finish === "TIMEOUT" ? `${res.text}\n\n*(cut off – Gemini took too long)*` : res.finish === "MAX_TOKENS" ? `${res.text}\n\n*(cut off – answer too long)*` : res.text;
-          history.push({ role: "model", parts: [{ text: res.text }] });
-          return text;
+          return res;
+        } catch (e) {
+          if (!e.busy) throw e;
+          lastErr = e;
+          if (e.status === "timeout") break; // slow: don't wait on it again, go to the next model
+          if (attempt === 0 && i === 0) { onStatus(`${e.message} Retrying…`); await sleep(1500); }
         }
       }
-      throw new Error(`All ${names.length} Gemini models are busy, slow or out of free quota right now – try again in a minute.`);
-    } catch (e) { history.pop(); throw e; }
+    }
+    throw new Error(`All ${names.length} Gemini models are busy, slow or out of free quota right now – try again in a minute.`);
+  }
+
+  /** Ask a question; onText(text) streams the answer, onStatus(msg) reports lookups and model switches. */
+  async function ask(question, onText, onStatus, stopSignal) {
+    const start = history.length;
+    history.push({ role: "user", parts: [{ text: question }] });
+    try {
+      const sys = { parts: [{ text: await system() }] };
+      for (let round = 0; round < 5; round++) { // a few tool rounds, e.g. look up two players, then answer
+        const res = await callModel({ systemInstruction: sys, contents: history, tools: TOOLS }, onText, onStatus, stopSignal);
+        if (res.calls.length) {
+          history.push({ role: "model", parts: res.parts });
+          const results = [];
+          for (const c of res.calls) results.push({ functionResponse: { name: c.name, response: await runTool(c, onStatus) } });
+          history.push({ role: "user", parts: results });
+          if (stopSignal.aborted) throw Object.assign(new Error("Stopped."), { stopped: true, partial: "" });
+          onStatus("Thinking…");
+          continue;
+        }
+        if (!res.text) throw new Error(res.block ? `Gemini blocked the question (${res.block}).` : `Gemini returned no answer${res.finish ? ` (${res.finish})` : ""}.`);
+        history.push({ role: "model", parts: res.parts.length ? res.parts : [{ text: res.text }] });
+        return res.finish === "TIMEOUT" ? `${res.text}\n\n*(cut off – Gemini took too long)*` : res.finish === "MAX_TOKENS" ? `${res.text}\n\n*(cut off – answer too long)*` : res.text;
+      }
+      throw new Error("Gemini kept asking for more lookups without answering – try a more specific question.");
+    } catch (e) { history.length = start; throw e; } // forget the failed question (and any half-done tool rounds)
   }
 
   /* ---------------------------------------------------------------- UI --- */
@@ -212,25 +294,35 @@ ${p.text}`;
   }
 
   const fab = document.createElement("button");
-  fab.className = "chat-fab"; fab.type = "button"; fab.hidden = true; fab.title = "Ask AI about this player";
+  fab.className = "chat-fab"; fab.type = "button"; fab.hidden = true; fab.title = "Ask AI about CS2 players";
   fab.innerHTML = `<span aria-hidden="true">✦</span> Ask AI`;
   const panel = document.createElement("section");
-  panel.className = "chat-panel"; panel.hidden = true; panel.setAttribute("aria-label", "Ask AI about this player");
+  panel.className = "chat-panel"; panel.hidden = true; panel.setAttribute("aria-label", "Ask AI about CS2 players");
   panel.innerHTML = `
     <header><b>Ask AI</b><span class="muted chat-model"></span><button type="button" class="btn ghost small chat-new" title="New conversation">New</button><button type="button" class="btn ghost small chat-close" aria-label="Close">✕</button></header>
     <div class="chat-log" aria-live="polite"></div>
-    <form class="chat-form"><textarea rows="2" placeholder="Ask about this player's stats…" aria-label="Your question"></textarea><button class="btn primary" type="submit">Send</button></form>
-    <p class="chat-note muted">Sends this player's stats and your question to Google Gemini. On Gemini's free tier Google may use them to improve its products. Answers can be wrong.</p>`;
+    <form class="chat-form"><textarea rows="2" placeholder="Ask about a player, or compare players…" aria-label="Your question"></textarea><button class="btn primary" type="submit">Send</button></form>
+    <p class="chat-note muted">Sends your question and the stats of the players involved to Google Gemini. On Gemini's free tier Google may use them to improve its products. Answers can be wrong.</p>`;
   document.body.append(fab, panel);
   const log = panel.querySelector(".chat-log"), form = panel.querySelector("form"), input = form.querySelector("textarea"), sendBtn = form.querySelector("button");
 
   function bubble(cls, html) { const el = document.createElement("div"); el.className = `chat-msg ${cls}`; el.innerHTML = html; log.append(el); log.scrollTop = log.scrollHeight; return el; }
-  function intro() {
+  async function intro() {
     log.innerHTML = "";
-    const p = playerData();
-    bubble("bot", `<p>Ask me anything about <b>${esc(p?.name || "this player")}</b>'s stats on this page.</p><div class="chat-sugg">${SUGGEST.map((s) => `<button type="button" class="btn small">${esc(s)}</button>`).join("")}</div>`);
+    const p = playerOnScreen();
+    let head, sugg;
+    if (p) {
+      head = `Ask me anything about <b>${esc(p.name)}</b>'s stats – or compare them with another player (e.g. “compare me with <i>nickname</i>”).`;
+      sugg = SUGGEST;
+    } else {
+      let t = []; try { t = await trackedPlayers(); } catch {}
+      head = "Ask me about any CS2 player – by FACEIT nickname or Steam link – or compare the players tracked here.";
+      sugg = SUGGEST_HOME(t[0]?.name, t[1]?.name);
+    }
+    bubble("bot", `<p>${head}</p><div class="chat-sugg">${sugg.map((s) => `<button type="button" class="btn small">${esc(s)}</button>`).join("")}</div>`);
     for (const b of log.querySelectorAll(".chat-sugg button")) b.onclick = () => send(b.textContent);
   }
+  const reset = () => { stopCtl?.abort(); history = []; lookedUp.clear(); trackedCache = null; intro(); };
 
   async function send(q) {
     q = (q || "").trim();
@@ -264,24 +356,22 @@ ${p.text}`;
 
   form.onsubmit = (e) => { e.preventDefault(); if (busy) stopCtl?.abort(); else send(input.value); };
   input.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!busy) send(input.value); } };
-  fab.onclick = () => {
-    panel.hidden = false; fab.hidden = true;
-    const p = playerData();
-    if (!log.children.length || (p && forData !== p.text)) { history = []; forData = p?.text || null; intro(); } // another player on screen: start over
-    input.focus();
-  };
+  // the conversation carries on across pages (each question is told what's on screen); "New" starts over
+  fab.onclick = () => { panel.hidden = false; fab.hidden = true; if (!log.children.length) intro(); input.focus(); };
   panel.querySelector(".chat-close").onclick = () => { panel.hidden = true; refresh(); };
-  panel.querySelector(".chat-new").onclick = () => { stopCtl?.abort(); history = []; forData = playerData()?.text || null; intro(); };
+  panel.querySelector(".chat-new").onclick = reset;
 
-  /** Button only while a player report is on screen and a key is set. */
+  /** On every page (front page, player, team) – but only when signed in. */
   function refresh() {
-    const report = document.getElementById("report");
-    const show = !!getKey() && report && !report.hidden && !!playerData();
+    const show = !!getKey();
     if (!show) panel.hidden = true;
     fab.hidden = !show || !panel.hidden;
   }
   const report = document.getElementById("report");
   if (report) new MutationObserver(refresh).observe(report, { attributes: true, attributeFilter: ["hidden"], childList: true });
+  // the header button flips between "Sign in" and "Sign out" (app.js updateAuth) – show/hide the chat with it
+  const authBtn = document.getElementById("authBtn");
+  if (authBtn) new MutationObserver(() => { if (!getKey()) { stopCtl?.abort(); history = []; lookedUp.clear(); log.innerHTML = ""; } refresh(); }).observe(authBtn, { childList: true, characterData: true, subtree: true, attributes: true });
   refresh();
   // signing in or out re-renders the page; also catch the sign-out button directly
   document.getElementById("authBtn")?.addEventListener("click", () => setTimeout(() => { if (!getKey()) { stopCtl?.abort(); history = []; log.innerHTML = ""; } refresh(); }, 0));
