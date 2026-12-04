@@ -68,6 +68,15 @@
         <div style="display:flex;gap:8px;margin-top:8px"><button class="btn" id="copyLock" type="button">Copy</button></div>
       </div>
     </div>
+    <div id="ownGeminiTools" hidden>
+      <h2 style="margin-top:22px">Your own Gemini key <span class="muted" style="font-size:13px;font-weight:400">(optional)</span></h2>
+      <p class="hint">The <b>Ask AI</b> chat runs on the site's shared free Gemini quota, which everyone signed in shares. With your own free key from
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> you get your own quota (and no per-day cap here),
+        and leave the shared one for the others. Stored only in this browser; only used while you're signed in.</p>
+      <label>Gemini API key <input id="ownGeminiKey" type="password" autocomplete="off" placeholder="Paste your key to use it"></label>
+      <p class="hint" id="ownGeminiStatus"></p>
+      <div style="display:flex;gap:8px;margin-top:10px"><button class="btn" id="ownGeminiSave" type="button">Use my key</button><button class="btn ghost" id="ownGeminiRemove" type="button">Remove</button></div>
+    </div>
     <div id="poolTools">
       <h2 style="margin-top:22px">Competitive map pool</h2>
       <p class="hint">Coaching tips only cover these maps. Default: the Active Duty / FACEIT pool since 6 July 2026 (Cache replaced Overpass). Saved in this browser.</p>
