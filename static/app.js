@@ -1492,7 +1492,7 @@ $("#signinForm").onsubmit = async (e) => {
 };
 $("#lockBtn").onclick = async () => {
   const key = $("#lockKeyInput").value.trim(), p1 = $("#lockPw1").value, p2 = $("#lockPw2").value;
-  if (!key) return alert("Paste the FACEIT key to lock.");
+  if (!key) return alert("Paste the key to lock.");
   if (p1.length < 14) return alert("Use a password of at least 14 characters – e.g. 4–5 random words.");
   if (p1 !== p2) return alert("The passwords don't match.");
   $("#lockBtn").disabled = true; $("#lockBtn").textContent = "Locking…";

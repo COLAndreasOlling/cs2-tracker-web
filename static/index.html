@@ -52,14 +52,18 @@
     </div>
     <div id="lockTools" hidden>
       <h2 style="margin-top:22px">Lock a key for this site</h2>
-      <p class="hint">Encrypts a FACEIT key (Server side is fine) with a password, right here in your browser – nothing is sent anywhere. Add the result to the GitHub repo as the secret <code>FACEIT_KEY_LOCKED</code> and redeploy; then anyone who knows the password can <b>Sign in</b> to use the key, on any device.</p>
-      <label>FACEIT key to lock <input id="lockKeyInput" type="password" autocomplete="off"></label>
+      <p class="hint">Encrypts a key with a password, right here in your browser – nothing is sent anywhere. Add the result to the GitHub repo as a secret and redeploy; then anyone who knows the password can <b>Sign in</b> to use it, on any device.</p>
+      <ul class="hint" style="margin:6px 0 0;padding-left:18px">
+        <li>A FACEIT key (Server side is fine) → secret <code>FACEIT_KEY_LOCKED</code>.</li>
+        <li>A Google Gemini key for the <b>Ask AI</b> chat (free at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>) → secret <code>GEMINI_KEY_LOCKED</code>. Use the <b>same password</b> as the FACEIT key – one Sign in unlocks both, and the chat only appears when signed in.</li>
+      </ul>
+      <label>Key to lock <input id="lockKeyInput" type="password" autocomplete="off"></label>
       <label>Password <span class="muted">(at least 14 characters – a phrase of 4–5 random words is ideal)</span>
         <input id="lockPw1" type="password" autocomplete="new-password"></label>
       <label>Repeat password <input id="lockPw2" type="password" autocomplete="new-password"></label>
       <div style="display:flex;gap:8px;margin-top:10px"><button class="btn" id="lockBtn" type="button">Lock key</button></div>
       <div id="lockOut" hidden>
-        <label>Locked key – copy this into the <code>FACEIT_KEY_LOCKED</code> secret
+        <label>Locked key – copy this into the <code>FACEIT_KEY_LOCKED</code> or <code>GEMINI_KEY_LOCKED</code> secret
           <textarea id="lockResult" readonly rows="4" style="display:block;width:100%;margin-top:6px;font:12px/1.4 monospace;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text-primary);word-break:break-all"></textarea></label>
         <div style="display:flex;gap:8px;margin-top:8px"><button class="btn" id="copyLock" type="button">Copy</button></div>
       </div>
@@ -85,7 +89,7 @@
 <dialog id="signin">
   <form id="signinForm">
     <h2>Sign in</h2>
-    <p class="muted">Unlocks this site's FACEIT key in this browser so you can search by FACEIT username.</p>
+    <p class="muted">Unlocks this site's FACEIT key in this browser so you can search by FACEIT username – and the <b>Ask AI</b> chat, if the site has one.</p>
     <label>Password <input id="signinPw" type="password" autocomplete="current-password" required></label>
     <label style="display:flex;gap:8px;align-items:center;font-weight:400"><input id="signinRemember" type="checkbox" checked style="width:auto;margin:0"> Remember on this device</label>
     <p class="error" id="signinErr" hidden style="margin:12px 0 0"></p>
@@ -99,5 +103,6 @@
 <script src="analysis.js?v=__BUILD__"></script>
 <script src="insights.js?v=__BUILD__"></script>
 <script src="app.js?v=__BUILD__"></script>
+<script src="chat.js?v=__BUILD__"></script>
 </body>
 </html>

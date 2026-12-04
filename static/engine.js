@@ -30,6 +30,8 @@ const Engine = (() => {
   const SITE_FACEIT_KEY = (window.CS2_CONFIG && window.CS2_CONFIG.faceitApiKey) || "";
   const SITE_LOCKED_KEY = (window.CS2_CONFIG && window.CS2_CONFIG.faceitKeyLocked) || "";
   const UNLOCKED_KEY = "cs2tracker.unlocked";
+  const SITE_LOCKED_GEMINI = (window.CS2_CONFIG && window.CS2_CONFIG.geminiKeyLocked) || "";
+  const UNLOCKED_GEMINI = "cs2tracker.unlockedGemini";
   const storedConfig = () => ({ faceit_api_key: "", leetify_api_key: "", ...readJSON(CFG_KEY, {}) });
   // the key unlocked by signing in lives in localStorage ("remember") or sessionStorage (this tab only)
   const unlockedKey = () => {
@@ -61,26 +63,46 @@ const Engine = (() => {
     return LOCK_PREFIX + btoa(JSON.stringify({ n: PBKDF2_ROUNDS, s: b64(salt), i: b64(iv), c: b64(ct) }));
   }
 
-  async function unlock(password, remember) {
-    if (!SITE_LOCKED_KEY.startsWith(LOCK_PREFIX)) throw new Error("This site has no locked FACEIT key.");
+  /** Decrypt a locked key; throws "bad" (damaged), "pw" (wrong password). */
+  async function decryptLocked(locked, password) {
     let p;
-    try { p = JSON.parse(atob(SITE_LOCKED_KEY.slice(LOCK_PREFIX.length))); }
-    catch { throw new Error("The site's locked key is damaged – lock it again and update the FACEIT_KEY_LOCKED secret."); }
-    let key;
+    try { p = JSON.parse(atob(locked.slice(LOCK_PREFIX.length))); } catch { throw new Error("bad"); }
     try {
       const aes = await deriveKey(password, unb64(p.s), p.n);
-      key = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(p.i) }, aes, unb64(p.c)));
-    } catch { throw new Error("Wrong password."); }
+      return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(p.i) }, aes, unb64(p.c)));
+    } catch { throw new Error("pw"); }
+  }
+
+  async function unlock(password, remember) {
+    if (!SITE_LOCKED_KEY.startsWith(LOCK_PREFIX)) throw new Error("This site has no locked FACEIT key.");
+    let key;
+    try { key = await decryptLocked(SITE_LOCKED_KEY, password); }
+    catch (e) { throw new Error(e.message === "bad" ? "The site's locked key is damaged – lock it again and update the FACEIT_KEY_LOCKED secret." : "Wrong password."); }
+    // the Ask AI chat's Gemini key, locked with the same password (optional; secret GEMINI_KEY_LOCKED)
+    let gemini = "";
+    if (SITE_LOCKED_GEMINI.startsWith(LOCK_PREFIX)) {
+      try { gemini = await decryptLocked(SITE_LOCKED_GEMINI, password); }
+      catch { console.warn("CS2 Tracker: the locked Gemini key doesn't open with this password – the Ask AI chat stays off."); }
+    }
     signOut();
-    try { (remember ? localStorage : sessionStorage).setItem(UNLOCKED_KEY, key); }
-    catch { throw new Error("This browser blocked storage, so the sign-in can't be kept."); }
+    try {
+      const s = remember ? localStorage : sessionStorage;
+      s.setItem(UNLOCKED_KEY, key);
+      if (gemini) s.setItem(UNLOCKED_GEMINI, gemini);
+    } catch { throw new Error("This browser blocked storage, so the sign-in can't be kept."); }
     cache.clear();
   }
 
   function signOut() {
-    for (const s of [localStorage, sessionStorage]) { try { s.removeItem(UNLOCKED_KEY); } catch {} }
+    for (const s of [localStorage, sessionStorage]) { try { s.removeItem(UNLOCKED_KEY); s.removeItem(UNLOCKED_GEMINI); } catch {} }
     cache.clear();
   }
+
+  /** The Gemini key unlocked by signing in ("" when signed out or the site has none). */
+  const geminiKey = () => {
+    for (const s of [localStorage, sessionStorage]) { try { const k = s.getItem(UNLOCKED_GEMINI); if (k) return k; } catch {} }
+    return "";
+  };
 
   /* --------------------------------------------------------------- http --- */
   const inflight = new Map(); // url -> promise, so parallel callers share one request
@@ -929,5 +951,5 @@ const Engine = (() => {
     return s;
   }
 
-  return { handle, exportHistory, importHistory, lockKey, unlock, signOut, rebuild, faceitGet: (path, params) => faceitGet(path, loadConfig().faceit_api_key, params), hasFaceitKey: () => !!loadConfig().faceit_api_key };
+  return { handle, exportHistory, importHistory, lockKey, unlock, signOut, geminiKey, rebuild, faceitGet: (path, params) => faceitGet(path, loadConfig().faceit_api_key, params), hasFaceitKey: () => !!loadConfig().faceit_api_key };
 })();

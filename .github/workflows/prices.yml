@@ -16,6 +16,8 @@ concurrency:
 
 jobs:
   prices:
+    # only the public site repo needs prices (copied there by publish-site.yml – edit it here)
+    if: github.repository == 'COLAndreasOlling/cs2-tracker-web'
     runs-on: ubuntu-latest
     steps:
       - name: Fetch prices

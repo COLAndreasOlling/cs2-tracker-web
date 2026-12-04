@@ -8,5 +8,8 @@
  *
  * inventoryProxy: URL of the Cloudflare Worker in worker/inventory-proxy.js (repo variable INVENTORY_PROXY_URL).
  *
- * A key a visitor saves in ⚙ Settings overrides both. */
-window.CS2_CONFIG = { faceitApiKey: "", faceitKeyLocked: "", inventoryProxy: "" };
+ * geminiKeyLocked: a Google Gemini key locked with the same password (secret GEMINI_KEY_LOCKED); Sign in
+ *   unlocks it and turns on the "Ask AI" chat (chat.js). Without it, or signed out, there is no chat.
+ *
+ * A key a visitor saves in ⚙ Settings overrides both FACEIT keys. */
+window.CS2_CONFIG = { faceitApiKey: "", faceitKeyLocked: "", geminiKeyLocked: "", inventoryProxy: "" };

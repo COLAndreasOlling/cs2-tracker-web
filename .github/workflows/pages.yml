@@ -1,5 +1,8 @@
 # Publishes the web app (static/) to GitHub Pages on every push to main.
 # In browser mode it calls FACEIT/Leetify directly; keys and history stay in each visitor's browser.
+#
+# Runs only in the PUBLIC repo COLAndreasOlling/cs2-tracker-web (Pages on a free plan needs a public repo).
+# This file lives in the private repo cs2-tracker and is copied there by publish-site.yml – edit it here.
 name: Deploy to GitHub Pages
 
 on:
@@ -24,22 +27,28 @@ jobs:
   # build and deploy as separate jobs (GitHub's template): deploying right after the upload in the same job
   # sometimes can't see the artifact yet ("No artifacts named github-pages")
   build:
+    if: github.repository == 'COLAndreasOlling/cs2-tracker-web'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Optional FACEIT keys from repo secrets (Settings -> Secrets and variables -> Actions):
+      # Optional keys from repo secrets (Settings -> Secrets and variables -> Actions):
       #   FACEIT_KEY_LOCKED  - a key encrypted with a password ("Lock a key" in the app's Settings);
       #                        safe for a Server side key, visitors must sign in to use it.
       #   FACEIT_CLIENT_KEY  - a plain *Client side* key anyone can use. NEVER a Server side key.
-      - name: Inject FACEIT keys
+      #   GEMINI_KEY_LOCKED  - a Google Gemini key locked with the SAME password; Sign in turns on the Ask AI chat.
+      #                        Must be the locked text (cs2k1.…), never the raw key – this file is published.
+      - name: Inject keys
         env:
           FACEIT_CLIENT_KEY: ${{ secrets.FACEIT_CLIENT_KEY }}
           FACEIT_KEY_LOCKED: ${{ secrets.FACEIT_KEY_LOCKED }}
+          GEMINI_KEY_LOCKED: ${{ secrets.GEMINI_KEY_LOCKED }}
           INVENTORY_PROXY: ${{ vars.INVENTORY_PROXY_URL }}
         run: |
-          jq -n --arg c "$FACEIT_CLIENT_KEY" --arg l "$FACEIT_KEY_LOCKED" --arg i "$INVENTORY_PROXY" '{faceitApiKey: $c, faceitKeyLocked: $l, inventoryProxy: $i}' \
+          case "$GEMINI_KEY_LOCKED" in ""|cs2k1.*) ;; *) echo "::error::GEMINI_KEY_LOCKED is not a locked key (must start with cs2k1.) - refusing to publish it"; exit 1;; esac
+          case "$FACEIT_KEY_LOCKED" in ""|cs2k1.*) ;; *) echo "::error::FACEIT_KEY_LOCKED is not a locked key (must start with cs2k1.) - refusing to publish it"; exit 1;; esac
+          jq -n --arg c "$FACEIT_CLIENT_KEY" --arg l "$FACEIT_KEY_LOCKED" --arg g "$GEMINI_KEY_LOCKED" --arg i "$INVENTORY_PROXY" '{faceitApiKey: $c, faceitKeyLocked: $l, geminiKeyLocked: $g, inventoryProxy: $i}' \
             | { printf 'window.CS2_CONFIG = '; cat; printf ';\n'; } > static/config.js
-          echo "client key: $([ -n "$FACEIT_CLIENT_KEY" ] && echo set || echo none) | locked key: $([ -n "$FACEIT_KEY_LOCKED" ] && echo set || echo none)"
+          echo "client key: $([ -n "$FACEIT_CLIENT_KEY" ] && echo set || echo none) | locked FACEIT key: $([ -n "$FACEIT_KEY_LOCKED" ] && echo set || echo none) | locked Gemini key: $([ -n "$GEMINI_KEY_LOCKED" ] && echo set || echo none)"
       # Item prices from the `prices` branch (see prices.yml); without them inventories show item counts only.
       - name: Add prices
         run: |
