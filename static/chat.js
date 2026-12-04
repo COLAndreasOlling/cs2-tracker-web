@@ -26,29 +26,36 @@ const Chat = (() => {
     const body = await r.json().catch(() => null);
     if (!r.ok) {
       const msg = body?.error?.message || `HTTP ${r.status}`;
-      if (r.status === 429) throw new Error("Gemini's free-tier limit was reached – wait a minute and ask again.");
+      const fail = (text) => Object.assign(new Error(text), { status: r.status, busy: [429, 500, 503, 504].includes(r.status) });
+      if (r.status === 429) throw fail("Gemini's free-tier limit was reached – wait a minute and ask again.");
+      if (r.status === 503 || r.status === 504) throw fail(`Gemini is overloaded right now: ${msg}`);
       const fix = "Lock a new Gemini key (⚙ Settings → Lock a key, same password) and update the GEMINI_KEY_LOCKED secret.";
-      if (r.status === 400 && /api key/i.test(msg)) throw new Error(`Gemini doesn't accept the site's key. ${fix}`);
-      if (r.status === 403) throw new Error(`Gemini refused the site's key (${msg}). ${fix}`);
-      throw new Error(`Gemini: ${msg}`);
+      if (r.status === 400 && /api key/i.test(msg)) throw fail(`Gemini doesn't accept the site's key. ${fix}`);
+      if (r.status === 403) throw fail(`Gemini refused the site's key (${msg}). ${fix}`);
+      throw fail(`Gemini: ${msg}`);
     }
     return body;
   }
 
-  /** Newest Flash model that supports generateContent (e.g. gemini-2.5-flash → a later 3.x flash when it exists). */
-  async function pickModel() {
-    if (model) return model;
-    try { const c = JSON.parse(localStorage.getItem(MODEL_CACHE)); if (c && Date.now() - c.at < 864e5) return (model = c.name); } catch {}
-    const list = await gemini("models?pageSize=200");
-    const ver = (n) => (n.match(/gemini-(\d+(?:\.\d+)?)/) || [, "0"])[1];
-    const ok = (list.models || []).filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
-      .map((m) => m.name.replace(/^models\//, ""))
-      .filter((n) => /^gemini-\d+(\.\d+)?-flash(-latest)?$/.test(n)); // plain Flash: no lite, image, tts, live or dated previews
-    ok.sort((a, b) => parseFloat(ver(b)) - parseFloat(ver(a)) || a.length - b.length);
-    model = ok[0] || "gemini-2.5-flash";
-    try { localStorage.setItem(MODEL_CACHE, JSON.stringify({ at: Date.now(), name: model })); } catch {}
-    return model;
+  /** Flash models to try, best first: the newest plain Flash models, then Flash-Lite as a last resort.
+   *  Free-tier models are often "experiencing high demand" (503) or out of quota (429) – each model has
+   *  its own capacity and quota, so the next one usually answers. Cached for a day. */
+  async function candidates() {
+    let names = null;
+    try { const c = JSON.parse(localStorage.getItem(MODEL_CACHE)); if (c && Array.isArray(c.names) && Date.now() - c.at < 864e5) names = c.names; } catch {}
+    if (!names) {
+      const list = await gemini("models?pageSize=200");
+      const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [, "0"])[1]);
+      const all = (list.models || []).filter((m) => (m.supportedGenerationMethods || []).includes("generateContent")).map((m) => m.name.replace(/^models\//, ""));
+      const pick = (re) => all.filter((n) => re.test(n)).sort((a, b) => ver(b) - ver(a) || a.length - b.length);
+      // plain Flash first (no image, tts, live or dated previews), then Flash-Lite
+      names = [...pick(/^gemini-\d+(\.\d+)?-flash(-latest)?$/).slice(0, 3), ...pick(/^gemini-\d+(\.\d+)?-flash-lite(-latest)?$/).slice(0, 1)];
+      if (!names.length) names = ["gemini-2.5-flash"];
+      try { localStorage.setItem(MODEL_CACHE, JSON.stringify({ at: Date.now(), names })); } catch {}
+    }
+    return model && names.includes(model) ? [model, ...names.filter((n) => n !== model)] : names; // the one that last answered first
   }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   /** The report on screen, as compact JSON: no nulls, numbers rounded, long arrays trimmed if needed. */
   function playerData() {
@@ -87,16 +94,28 @@ ${p.text}`;
     if (forData !== p.text) { history = []; forData = p.text; } // another player (or view): fresh conversation
     history.push({ role: "user", parts: [{ text: question }] });
     try {
-      const m = await pickModel();
-      const r = await gemini(`models/${encodeURIComponent(m)}:generateContent`, {
-        method: "POST",
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: system(p) }] }, contents: history }),
-      });
-      const c = r.candidates?.[0];
-      const text = (c?.content?.parts || []).map((x) => x.text || "").join("").trim();
-      if (!text) throw new Error(r.promptFeedback?.blockReason ? `Gemini blocked the question (${r.promptFeedback.blockReason}).` : `Gemini returned no answer${c?.finishReason ? ` (${c.finishReason})` : ""}.`);
-      history.push({ role: "model", parts: [{ text }] });
-      return text;
+      const body = JSON.stringify({ systemInstruction: { parts: [{ text: system(p) }] }, contents: history });
+      const names = await candidates();
+      let busyErr = null;
+      for (const [i, m] of names.entries()) {
+        for (let attempt = 0; attempt < (i === 0 ? 2 : 1); attempt++) { // the first choice gets one quick retry
+          let r;
+          try { r = await gemini(`models/${encodeURIComponent(m)}:generateContent`, { method: "POST", body }); }
+          catch (e) {
+            if (!e.busy) throw e;
+            busyErr = e;
+            if (attempt === 0 && i === 0) await sleep(1500);
+            continue;
+          }
+          const c = r.candidates?.[0];
+          const text = (c?.content?.parts || []).map((x) => x.text || "").join("").trim();
+          if (!text) throw new Error(r.promptFeedback?.blockReason ? `Gemini blocked the question (${r.promptFeedback.blockReason}).` : `Gemini returned no answer${c?.finishReason ? ` (${c.finishReason})` : ""}.`);
+          model = m;
+          history.push({ role: "model", parts: [{ text }] });
+          return text;
+        }
+      }
+      throw new Error(`All ${names.length} Gemini models are busy or out of free quota right now (${busyErr?.status || "?"}) – try again in a minute.`);
     } catch (e) { history.pop(); throw e; }
   }
 
