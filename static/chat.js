@@ -15,9 +15,9 @@
  *   model that rejects that setting is asked again without it. The Stop button cancels a request. */
 
 const Chat = (() => {
-  const MODEL_CACHE = "cs2tracker.geminiModel", NO_THINK = "cs2tracker.geminiNoThinking";
+  const MODEL_CACHE = "cs2tracker.geminiModels", NO_THINK = "cs2tracker.geminiNoThinking", COOLDOWN = "cs2tracker.geminiCooldown";
+  const KEEP_TURNS = 8; // earlier questions are forgotten; each kept turn is just the question and the answer text
   const API = "https://generativelanguage.googleapis.com/v1beta";
-  const MAX_DATA_CHARS = 200_000;   // ≈ 50k tokens: a smaller prompt answers sooner and saves free quota
   const FIRST_TEXT_MS = 15_000;     // no text by then: try the next model (low thinking normally answers in a few s)
   const TOTAL_MS = 150_000;         // hard cap for one answer
   const SUGGEST = ["What should I work on first?", "Which maps should I ban or pick?", "How is my recent form compared to before?", "Explain my role and playstyle."];
@@ -44,8 +44,9 @@ const Chat = (() => {
     return e(`Gemini: ${msg}`);
   }
 
-  /** Flash models to try, best first: the newest plain Flash models, then Flash-Lite as a last resort.
-   *  Each has its own capacity and free quota, so the next one usually answers. Cached for a day. */
+  /** Models to try, best first: Hydrogen, the newest plain Flash models, then Flash-Lite as a last resort.
+   *  On the free tier each has its own quota (e.g. 5 requests/min, 250k tokens/min, 20 requests/day), so the
+   *  next one usually answers. The list is cached for a day; models on cooldown (recent 429) are skipped. */
   async function candidates() {
     const c = store.get(MODEL_CACHE);
     let names = c && Array.isArray(c.names) && Date.now() - c.at < 864e5 ? c.names : null;
@@ -56,13 +57,30 @@ const Chat = (() => {
       const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [, "0"])[1]);
       const all = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes("generateContent")).map((m) => m.name.replace(/^models\//, ""));
       const pick = (re) => all.filter((n) => re.test(n)).sort((a, b) => ver(b) - ver(a) || a.length - b.length);
-      // plain Flash first (no image, tts, live or dated previews), then Flash-Lite
-      names = [...pick(/^gemini-\d+(\.\d+)?-flash(-latest)?$/).slice(0, 3), ...pick(/^gemini-\d+(\.\d+)?-flash-lite(-latest)?$/).slice(0, 1)];
+      // no image, tts, live or dated previews
+      names = [...pick(/^gemini-\d+(\.\d+)?-hydrogen(-latest)?$/).slice(0, 1),
+        ...pick(/^gemini-\d+(\.\d+)?-flash(-latest)?$/).slice(0, 3),
+        ...pick(/^gemini-\d+(\.\d+)?-flash-lite(-latest)?$/).slice(0, 1)];
       if (!names.length) names = ["gemini-2.5-flash"];
       store.set(MODEL_CACHE, { at: Date.now(), names });
     }
-    return model && names.includes(model) ? [model, ...names.filter((n) => n !== model)] : names; // the one that last answered first
+    const cool = store.get(COOLDOWN) || {}, now = Date.now();
+    const ready = names.filter((m) => !(cool[m]?.until > now));
+    if (!ready.length) {
+      const wait = Math.ceil((Math.min(...names.map((m) => cool[m].until)) - now) / 1000);
+      throw new Error(`Every Gemini model hit its free-tier limit – try again in ${wait > 90 ? `${Math.ceil(wait / 60)} min` : `${wait} s`}.`);
+    }
+    return model && ready.includes(model) ? [model, ...ready.filter((n) => n !== model)] : ready; // the one that last answered first
   }
+
+  /** 429 = this model's free quota is used up: skip it for a minute, or 15 min after two in a row
+   *  (likely the daily limit), so later questions don't waste a request on it. */
+  function coolDown(m) {
+    const cool = store.get(COOLDOWN) || {}, strikes = (cool[m]?.strikes || 0) + 1;
+    cool[m] = { strikes, until: Date.now() + (strikes >= 2 ? 15 * 60_000 : 60_000) };
+    store.set(COOLDOWN, cool);
+  }
+  function healthy(m) { const cool = store.get(COOLDOWN) || {}; if (cool[m]) { delete cool[m]; store.set(COOLDOWN, cool); } }
 
   /** Low thinking = faster answers. Gemini 3+ uses thinkingLevel, 2.5 uses thinkingBudget; a model that
    *  rejects the setting is remembered and asked without it. */
@@ -138,29 +156,47 @@ const Chat = (() => {
   }
 
   /* ------------------------------------------------- data for the model --- */
-  /** Compact JSON of a player summary: no nulls, numbers rounded, long lists trimmed to fit `max` chars. */
-  function compact(d, max) {
-    const clean = (v) => {
-      if (v == null || v === "") return undefined;
-      if (typeof v === "number") return Number.isFinite(v) ? Math.round(v * 100) / 100 : undefined;
-      if (Array.isArray(v)) return v.map(clean).filter((x) => x !== undefined);
-      if (typeof v === "object") { const o = {}; for (const [k, x] of Object.entries(v)) { const c = clean(x); if (c !== undefined) o[k] = c; } return o; }
-      return v;
+  /** A compact digest of a player summary – the high-signal numbers only, a few thousand tokens instead of the
+   *  full report (which is 50k+ tokens and blew through the free tier's 250k tokens/minute in two questions). */
+  function digest(d) {
+    const fc = d.faceit || {}, lt = d.leetify || {};
+    const n = (v, p = 2) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 10 ** p) / 10 ** p : undefined);
+    const nums = (o, max = 40) => { // the numeric fields of a flat object
+      const out = {};
+      for (const [k, v] of Object.entries(o || {})) { if (Object.keys(out).length >= max) break; const x = n(v); if (x !== undefined) out[k] = x; }
+      return Object.keys(out).length ? out : undefined;
     };
-    let out = clean(d), text = JSON.stringify(out), trimmed = null;
-    for (const cap of [100, 60, 40, 25, 15, 8]) { // keep the newest entries of long lists until it fits
-      if (text.length <= max) break;
-      const trim = (v) => (Array.isArray(v) ? v.slice(0, cap).map(trim) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, trim(x)])) : v);
-      out = trim(clean(d)); text = JSON.stringify(out); trimmed = cap;
-    }
-    return { name: d.identity?.name || d.faceit?.nickname || "this player", text, trimmed };
+    const agg = (a) => a && { matches: a.matches, winrate: n(a.winrate, 1), kd: n(a.kd), kpr: n(a.kpr), adr: n(a.adr, 1), hs: n(a.hs, 1), rating: n(a.rating), multikills3plus: n(a.mk3plus_per_match) };
+    let role;
+    try {
+      const r = typeof Analysis !== "undefined" && Analysis.role ? Analysis.role(d) : null;
+      if (r) { role = {}; for (const [k, v] of Object.entries(r)) { if (["string", "number", "boolean"].includes(typeof v)) role[k] = typeof v === "number" ? n(v) : v; else if (Array.isArray(v) && v.length <= 12) role[k] = v.map((x) => (x && typeof x === "object" ? x.label || x.name || x.id || x.tag || JSON.stringify(x).slice(0, 60) : x)); } }
+    } catch {}
+    const line = (m) => [String(m.date || "").slice(0, 10), m.source, m.map, m.score, m.outcome, `${m.kills ?? "?"}-${m.deaths ?? "?"}-${m.assists ?? "?"}`, m.adr != null ? `ADR ${n(m.adr, 0)}` : "", m.rating != null ? `rating ${n(m.rating)}` : ""].filter(Boolean).join(" ");
+    const build = (maps, last) => ({
+      player: d.identity?.name, country: d.identity?.country || undefined, performance_score: d.score,
+      faceit: fc.available ? { level: fc.level, elo: fc.elo, region: fc.region, lifetime: nums(fc.lifetime) } : undefined,
+      leetify: lt.available ? { ranks: nums(lt.ranks), ratings: nums(lt.rating), stats: nums(lt.stats, 30), total_matches: lt.total_matches } : undefined,
+      recent_matches_all_platforms: agg(d.overall),
+      form: { last10: agg(d.form?.last10), before_that: agg(d.form?.previous) },
+      by_platform: d.by_source ? Object.fromEntries(Object.entries(d.by_source).map(([k, v]) => [k, agg(v)])) : undefined,
+      streaks: d.streaks,
+      maps: (d.map_pool || []).slice(0, maps).map((m) => ({ map: m.map, recent: agg(m.recent), faceit_lifetime: nums(m.faceit, 6) })),
+      strengths_weaknesses: (d.insights || []).map((i) => `${i.type}: ${i.label} ${i.value ?? ""}${i.unit || ""}`.trim()),
+      role,
+      last_matches: (d.matches || []).slice(0, last).map(line),
+    });
+    let text = JSON.stringify(build(10, 10));
+    if (text.length > 12_000) text = JSON.stringify(build(6, 5)); // hard cap: keep every prompt small
+    if (text.length > 12_000) text = text.slice(0, 12_000);
+    return { name: d.identity?.name || fc.nickname || "this player", text };
   }
 
   /** The player report on screen (null on the front page / team view). */
   function playerOnScreen() {
     const report = document.getElementById("report");
     const d = typeof state !== "undefined" ? state.view || state.data : null;
-    return d && report && !report.hidden ? compact(d, MAX_DATA_CHARS) : null;
+    return d && report && !report.hidden ? digest(d) : null;
   }
 
   const api_ = (path) => (typeof api === "function" ? api(path) : Engine.handle(path)); // app.js's api(): browser engine or Python server
@@ -195,8 +231,8 @@ const Chat = (() => {
         if (lookedUp.has(q.toLowerCase())) return lookedUp.get(q.toLowerCase());
         onStatus(`Looking up ${q}…`);
         const d = await api_(`/api/player?q=${encodeURIComponent(q)}&snap=0&light=1`);
-        const p = compact(d, 60_000);
-        const res = { player: p.name, note: p.trimmed ? `long lists cut to the newest ${p.trimmed} entries` : undefined, summary: JSON.parse(p.text) };
+        const p = digest(d);
+        const res = { player: p.name, summary: p.text };
         lookedUp.set(q.toLowerCase(), res);
         return res;
       }
@@ -208,9 +244,9 @@ const Chat = (() => {
     const p = playerOnScreen();
     let page;
     if (p) {
-      page = `The user has this player's report open: "${p.name}".${p.trimmed ? ` Long lists were cut to their newest ${p.trimmed} entries; the summary figures still cover everything.` : ""}
+      page = `The user has this player's report open: "${p.name}".
 
-PLAYER ON SCREEN (JSON):
+PLAYER ON SCREEN (JSON digest):
 ${p.text}`;
     } else {
       let tracked = [];
@@ -221,7 +257,7 @@ ${JSON.stringify(tracked)}`;
     return `You are the stats coach inside "CS2 Tracker", a website that summarises Counter-Strike 2 players from FACEIT and Leetify data.
 Answer using ONLY data from this prompt or from your tools – never invent stats. Use lookup_player for any other player (e.g. to compare two players) and list_tracked_players to see who is saved on the site. When comparing, put the key numbers side by side and give a clear verdict with the reasons.
 Be concrete: quote the numbers you use, compare recent form with earlier matches, and give practical CS2 advice (maps, roles, utility, aim, positioning). Keep answers short (under ~200 words unless asked for more); use short bullet points where it helps. If a lookup fails or data is missing, say so.
-Notes on the data: "score" is a 0-100 performance score (50 ≈ average). "form.last10" vs "form.previous" compares the last 10 matches with earlier ones. Leetify ratings are relative (0 = average). Matches are newest first. When the user says "me", they usually mean the player on screen (or ask them).
+Notes on the data: "performance_score" is 0-100 (50 ≈ average). "form" compares the last 10 matches with the ones before. Leetify "rating" per match is relative (0 = average); Leetify aim/positioning/utility ratings are 0-100. last_matches are newest first (date source map score result K-D-A ADR rating). When the user says "me", they usually mean the player on screen (or ask them).
 Today is ${new Date().toISOString().slice(0, 10)}.
 
 ${page}`;
@@ -237,11 +273,12 @@ ${page}`;
         try {
           let res = await streamAnswer(m, payload, onText, stopSignal);
           if (res.retry) res = await streamAnswer(m, payload, onText, stopSignal); // without the thinking setting
-          model = m;
+          model = m; healthy(m);
           return res;
         } catch (e) {
           if (!e.busy) throw e;
           lastErr = e;
+          if (e.status === 429) { coolDown(m); break; } // quota used up: retrying the same model can't help
           if (e.status === "timeout") break; // slow: don't wait on it again, go to the next model
           if (attempt === 0 && i === 0) { onStatus(`${e.message} Retrying…`); await sleep(1500); }
         }
@@ -268,7 +305,10 @@ ${page}`;
           continue;
         }
         if (!res.text) throw new Error(res.block ? `Gemini blocked the question (${res.block}).` : `Gemini returned no answer${res.finish ? ` (${res.finish})` : ""}.`);
-        history.push({ role: "model", parts: res.parts.length ? res.parts : [{ text: res.text }] });
+        // keep this turn small for later questions: just the question and the answer text (no lookups)
+        history.length = start;
+        history.push({ role: "user", parts: [{ text: question }] }, { role: "model", parts: [{ text: res.text }] });
+        if (history.length > KEEP_TURNS * 2) history.splice(0, history.length - KEEP_TURNS * 2);
         return res.finish === "TIMEOUT" ? `${res.text}\n\n*(cut off – Gemini took too long)*` : res.finish === "MAX_TOKENS" ? `${res.text}\n\n*(cut off – answer too long)*` : res.text;
       }
       throw new Error("Gemini kept asking for more lookups without answering – try a more specific question.");
