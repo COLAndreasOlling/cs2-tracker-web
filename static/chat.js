@@ -16,7 +16,7 @@ const Chat = (() => {
   const MODEL_CACHE = "cs2tracker.geminiModel", NO_THINK = "cs2tracker.geminiNoThinking";
   const API = "https://generativelanguage.googleapis.com/v1beta";
   const MAX_DATA_CHARS = 200_000;   // ≈ 50k tokens: a smaller prompt answers sooner and saves free quota
-  const FIRST_TEXT_MS = 40_000;     // no text by then: try the next model
+  const FIRST_TEXT_MS = 15_000;     // no text by then: try the next model (low thinking normally answers in a few s)
   const TOTAL_MS = 150_000;         // hard cap for one answer
   const SUGGEST = ["What should I work on first?", "Which maps should I ban or pick?", "How is my recent form compared to before?", "Explain my role and playstyle."];
 
@@ -66,7 +66,7 @@ const Chat = (() => {
   function thinkingFor(m) {
     if ((store.get(NO_THINK) || []).includes(m)) return null;
     const major = parseFloat((m.match(/gemini-(\d+(?:\.\d+)?)/) || [, "0"])[1]);
-    if (major >= 3) return { thinkingLevel: "low" };
+    if (major >= 3) return { thinkingLevel: "LOW" };
     if (major >= 2.5 && !/lite/.test(m)) return { thinkingBudget: 0 };
     return null;
   }
