@@ -9,7 +9,7 @@
  * thinking, streaming with time limits, fair use per browser, an answer memory, and the player digest. */
 
 const Gemini = (() => {
-  const MODEL_CACHE = "cs2tracker.geminiModels2", NO_THINK = "cs2tracker.geminiNoThinking", COOLDOWN = "cs2tracker.geminiCooldown";
+  const MODEL_CACHE = "cs2tracker.geminiModels3", NO_THINK = "cs2tracker.geminiNoThinking", COOLDOWN = "cs2tracker.geminiCooldown";
   const USAGE = "cs2tracker.geminiUsage", ASKED = "cs2tracker.chatAsked", ANSWERS = "cs2tracker.chatAnswers", OWN_KEY = "cs2tracker.ownGeminiKey";
   // Fair use per browser, so one person can't use up the shared free quota for everyone (own key: no limit).
   const FAIR_PER_MIN = 4, FAIR_PER_DAY = 40;
@@ -58,9 +58,14 @@ const Gemini = (() => {
 
   const isGemma = (m) => /^gemma-/.test(m);
 
-  /** The models worth using, grouped: "main" (Hydrogen + the newest plain Flash models – full quality, tools),
-   *  "lite" (Flash-Lite) and "gemma" (Google's open model: usually far higher free limits, but no tools and no
-   *  system prompt – a last resort). Each has its own free quota (e.g. 5/min, 250k tokens/min, 20/day).
+  /** The models worth using, grouped, best first – every model has its own free quota (e.g. 5/min, 250k
+   *  tokens/min, 20/day), so more models = more questions per day for everyone on the shared key:
+   *   main   Hydrogen + the 3 newest plain Flash models – full quality, tools; questions rotate across these
+   *   older  older plain Flash versions (up to 4), newest first – only once the main ones are used up
+   *   lite   Flash-Lite (up to 2 versions)
+   *   gemma  Google's open models (up to 3 sizes, largest first): usually far higher free limits, but no
+   *          tools and no system prompt – the last resort
+   *  A model without free quota answers 429 once and is then skipped until the daily reset.
    *  Read from the key's model list and cached for a day, so new models are picked up automatically. */
   async function modelTiers() {
     const c = store.get(perKey(MODEL_CACHE));
@@ -72,10 +77,12 @@ const Gemini = (() => {
     const size = (n) => parseFloat((n.match(/-(\d+(?:\.\d+)?)b-/) || [, "0"])[1]);
     const all = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes("generateContent")).map((m) => m.name.replace(/^models\//, ""));
     const pick = (re) => all.filter((n) => re.test(n)).sort((a, b) => ver(b) - ver(a) || size(b) - size(a) || a.length - b.length);
+    const flash = pick(/^gemini-\d+(\.\d+)?-flash(-latest)?$/);
     const tiers = { // no image, tts, live, translate or dated previews
-      main: [...pick(/^gemini-\d+(\.\d+)?-hydrogen(-latest)?$/).slice(0, 1), ...pick(/^gemini-\d+(\.\d+)?-flash(-latest)?$/).slice(0, 3)],
-      lite: pick(/^gemini-\d+(\.\d+)?-flash-lite(-latest)?$/).slice(0, 1),
-      gemma: pick(/^gemma-\d+(\.\d+)?-\d+(\.\d+)?b-it$/).slice(0, 1),
+      main: [...pick(/^gemini-\d+(\.\d+)?-hydrogen(-latest)?$/).slice(0, 1), ...flash.slice(0, 3)],
+      older: flash.slice(3, 7),
+      lite: pick(/^gemini-\d+(\.\d+)?-flash-lite(-latest)?$/).slice(0, 2),
+      gemma: pick(/^gemma-\d+(\.\d+)?-\d+(\.\d+)?b-it$/).slice(0, 3),
     };
     if (!tiers.main.length && !tiers.lite.length) tiers.main = ["gemini-2.5-flash"];
     store.set(perKey(MODEL_CACHE), { at: Date.now(), tiers });
@@ -99,10 +106,11 @@ const Gemini = (() => {
     const ok = (m) => !(cool[m]?.until > now);
     const spread = (list) => list.filter(ok).map((m, i) => ({ m, i, min: used(m, 60_000), day: used(m, 864e5) }))
       .sort((a, b) => a.min - b.min || a.day - b.day || a.i - b.i).map((x) => x.m);
-    let order = [...spread(t.main), ...t.lite.filter(ok), ...t.gemma.filter(ok)];
+    const tier = (k) => (t[k] || []).filter(ok);
+    let order = [...spread(t.main), ...tier("older"), ...tier("lite"), ...tier("gemma")];
     if (prefer && order.includes(prefer)) order = [prefer, ...order.filter((m) => m !== prefer)];
     if (!order.length) {
-      const all = [...t.main, ...t.lite, ...t.gemma];
+      const all = [...t.main, ...(t.older || []), ...t.lite, ...t.gemma];
       const wait = Math.ceil((Math.min(...all.map((m) => cool[m]?.until || now)) - now) / 1000);
       throw new Error(`Every Gemini model has hit its free-tier limit${wait > 3600 ? " for today" : ""} – try again in ${wait > 5400 ? `${Math.round(wait / 3600)} h` : wait > 90 ? `${Math.ceil(wait / 60)} min` : `${wait} s`}.${usingOwnKey() ? "" : " (Tip: add your own free Gemini key in ⚙ Settings to get your own quota.)"}`);
     }
