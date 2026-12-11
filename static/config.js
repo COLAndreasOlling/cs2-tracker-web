@@ -12,4 +12,4 @@
  *   unlocks it and turns on the "Ask AI" chat (chat.js). Without it, or signed out, there is no chat.
  *
  * A key a visitor saves in ⚙ Settings overrides both FACEIT keys. */
-window.CS2_CONFIG = { faceitApiKey: "", faceitKeyLocked: "", geminiKeyLocked: "", inventoryProxy: "" };
+window.CS2_CONFIG = { faceitApiKey: "", faceitKeyLocked: "", geminiKeyLocked: "", leetifyKeyLocked: "", inventoryProxy: "" };

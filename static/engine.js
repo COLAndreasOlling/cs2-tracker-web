@@ -32,6 +32,9 @@ const Engine = (() => {
   const UNLOCKED_KEY = "cs2tracker.unlocked";
   const SITE_LOCKED_GEMINI = (window.CS2_CONFIG && window.CS2_CONFIG.geminiKeyLocked) || "";
   const UNLOCKED_GEMINI = "cs2tracker.unlockedGemini";
+  // Leetify requires an API key since Dec 2026 (401 without one); the site can carry one locked with the same password
+  const SITE_LOCKED_LEETIFY = (window.CS2_CONFIG && window.CS2_CONFIG.leetifyKeyLocked) || "";
+  const UNLOCKED_LEETIFY = "cs2tracker.unlockedLeetify";
   const storedConfig = () => ({ faceit_api_key: "", leetify_api_key: "", ...readJSON(CFG_KEY, {}) });
   // the key unlocked by signing in lives in localStorage ("remember") or sessionStorage (this tab only)
   const unlockedKey = () => {
@@ -39,7 +42,11 @@ const Engine = (() => {
     return "";
   };
   // a key saved in this browser wins, then a signed-in (unlocked) key, then the site's built-in client key
-  const loadConfig = () => { const c = storedConfig(); return { ...c, faceit_api_key: c.faceit_api_key || unlockedKey() || SITE_FACEIT_KEY }; };
+  const unlockedLeetify = () => {
+    for (const s of [localStorage, sessionStorage]) { try { const k = s.getItem(UNLOCKED_LEETIFY); if (k) return k; } catch {} }
+    return "";
+  };
+  const loadConfig = () => { const c = storedConfig(); return { ...c, faceit_api_key: c.faceit_api_key || unlockedKey() || SITE_FACEIT_KEY, leetify_api_key: c.leetify_api_key || unlockedLeetify() }; };
   const allSnapshots = () => readJSON(SNAP_KEY, {});
 
   /* ------------------------------------------------- password-locked key --- */
@@ -84,17 +91,24 @@ const Engine = (() => {
       try { gemini = await decryptLocked(SITE_LOCKED_GEMINI, password); }
       catch { console.warn("CS2 Tracker: the locked Gemini key doesn't open with this password – the Ask AI chat stays off."); }
     }
+    // the Leetify key, locked with the same password (optional; secret LEETIFY_KEY_LOCKED)
+    let leetify = "";
+    if (SITE_LOCKED_LEETIFY.startsWith(LOCK_PREFIX)) {
+      try { leetify = await decryptLocked(SITE_LOCKED_LEETIFY, password); }
+      catch { console.warn("CS2 Tracker: the locked Leetify key doesn't open with this password – Leetify data needs your own key."); }
+    }
     signOut();
     try {
       const s = remember ? localStorage : sessionStorage;
       s.setItem(UNLOCKED_KEY, key);
       if (gemini) s.setItem(UNLOCKED_GEMINI, gemini);
+      if (leetify) s.setItem(UNLOCKED_LEETIFY, leetify);
     } catch { throw new Error("This browser blocked storage, so the sign-in can't be kept."); }
     cache.clear();
   }
 
   function signOut() {
-    for (const s of [localStorage, sessionStorage]) { try { s.removeItem(UNLOCKED_KEY); s.removeItem(UNLOCKED_GEMINI); } catch {} }
+    for (const s of [localStorage, sessionStorage]) { try { s.removeItem(UNLOCKED_KEY); s.removeItem(UNLOCKED_GEMINI); s.removeItem(UNLOCKED_LEETIFY); } catch {} }
     cache.clear();
   }
 
@@ -128,7 +142,7 @@ const Engine = (() => {
   }
   const qs = (p) => (p && Object.keys(p).length ? "?" + new URLSearchParams(p) : "");
   const faceitGet = (path, key, params) => httpGet(FACEIT_BASE + path + qs(params), { Authorization: `Bearer ${key}` });
-  const leetifyGet = (path, key, params) => httpGet(LEETIFY_BASE + path + qs(params), key ? { _leetify_key: key } : {});
+  const leetifyGet = (path, key, params) => httpGet(LEETIFY_BASE + path + qs(params), key ? { Authorization: `Bearer ${key}` } : {});
 
   /* ------------------------------------------------------------ helpers --- */
   const num = (v, dflt = null) => {
@@ -395,11 +409,16 @@ const Engine = (() => {
   /* ------------------------------------------------------------ Leetify --- */
   async function fetchLeetify(steam64, cfg) {
     const key = cfg.leetify_api_key;
+    const NEEDS_KEY = SITE_LOCKED_LEETIFY ? "Leetify needs an API key – Sign in, or add your own free key in ⚙ Settings (leetify.com/app/developer)."
+      : "Leetify needs an API key – add your free key in ⚙ Settings (leetify.com/app/developer).";
+    if (!key) return { available: false, reason: NEEDS_KEY }; // every request without one is refused (HTTP 401)
     leetifyGet("/v3/profile/matches", key, { steam64_id: steam64 }).catch(() => null); // in parallel with the profile
     let profile;
     try { profile = await leetifyGet("/v3/profile", key, { steam64_id: steam64 }); }
     catch (e) {
-      const reason = e.status === 404 ? "No Leetify profile found (or profile is private)." : e.status === 429 ? "Leetify rate limit hit – add an API key in Settings." : e.message;
+      const reason = e.status === 404 ? "No Leetify profile found (or profile is private)."
+        : e.status === 401 || e.status === 403 ? "Leetify rejected the API key – check it in ⚙ Settings (leetify.com/app/developer)."
+        : e.status === 429 ? "Leetify rate limit hit (60 requests a minute per key) – try again in a minute." : e.message;
       return { available: false, reason };
     }
     const raw = { available: true, profile, matches: [], errors: [] };
@@ -890,7 +909,7 @@ const Engine = (() => {
   const configView = () => {
     const c = loadConfig();
     const own = storedConfig().faceit_api_key, signedIn = !!unlockedKey();
-    return { faceit: !!c.faceit_api_key, leetify: !!c.leetify_api_key, locked: false, mode: "browser",
+    return { faceit: !!c.faceit_api_key, leetify: !!c.leetify_api_key, leetify_own: !!storedConfig().leetify_api_key, leetify_signed_in: !!unlockedLeetify(), locked: false, mode: "browser",
       faceit_builtin: !!SITE_FACEIT_KEY && !own && !signedIn,
       faceit_lock: !!SITE_LOCKED_KEY, signed_in: signedIn, faceit_own: !!own };
   };

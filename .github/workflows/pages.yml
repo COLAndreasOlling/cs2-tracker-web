@@ -42,13 +42,15 @@ jobs:
           FACEIT_CLIENT_KEY: ${{ secrets.FACEIT_CLIENT_KEY }}
           FACEIT_KEY_LOCKED: ${{ secrets.FACEIT_KEY_LOCKED }}
           GEMINI_KEY_LOCKED: ${{ secrets.GEMINI_KEY_LOCKED }}
+          LEETIFY_KEY_LOCKED: ${{ secrets.LEETIFY_KEY_LOCKED }}
           INVENTORY_PROXY: ${{ vars.INVENTORY_PROXY_URL }}
         run: |
           case "$GEMINI_KEY_LOCKED" in ""|cs2k1.*) ;; *) echo "::error::GEMINI_KEY_LOCKED is not a locked key (must start with cs2k1.) - refusing to publish it"; exit 1;; esac
+          case "$LEETIFY_KEY_LOCKED" in ""|cs2k1.*) ;; *) echo "::error::LEETIFY_KEY_LOCKED is not a locked key (must start with cs2k1.) - refusing to publish it"; exit 1;; esac
           case "$FACEIT_KEY_LOCKED" in ""|cs2k1.*) ;; *) echo "::error::FACEIT_KEY_LOCKED is not a locked key (must start with cs2k1.) - refusing to publish it"; exit 1;; esac
-          jq -n --arg c "$FACEIT_CLIENT_KEY" --arg l "$FACEIT_KEY_LOCKED" --arg g "$GEMINI_KEY_LOCKED" --arg i "$INVENTORY_PROXY" '{faceitApiKey: $c, faceitKeyLocked: $l, geminiKeyLocked: $g, inventoryProxy: $i}' \
+          jq -n --arg c "$FACEIT_CLIENT_KEY" --arg l "$FACEIT_KEY_LOCKED" --arg g "$GEMINI_KEY_LOCKED" --arg t "$LEETIFY_KEY_LOCKED" --arg i "$INVENTORY_PROXY" '{faceitApiKey: $c, faceitKeyLocked: $l, geminiKeyLocked: $g, leetifyKeyLocked: $t, inventoryProxy: $i}' \
             | { printf 'window.CS2_CONFIG = '; cat; printf ';\n'; } > static/config.js
-          echo "client key: $([ -n "$FACEIT_CLIENT_KEY" ] && echo set || echo none) | locked FACEIT key: $([ -n "$FACEIT_KEY_LOCKED" ] && echo set || echo none) | locked Gemini key: $([ -n "$GEMINI_KEY_LOCKED" ] && echo set || echo none)"
+          echo "client key: $([ -n "$FACEIT_CLIENT_KEY" ] && echo set || echo none) | locked FACEIT key: $([ -n "$FACEIT_KEY_LOCKED" ] && echo set || echo none) | locked Gemini key: $([ -n "$GEMINI_KEY_LOCKED" ] && echo set || echo none) | locked Leetify key: $([ -n "$LEETIFY_KEY_LOCKED" ] && echo set || echo none)"
       # Item prices from the `prices` branch (see prices.yml); without them inventories show item counts only.
       - name: Add prices
         run: |

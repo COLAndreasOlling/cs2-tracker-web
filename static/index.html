@@ -46,7 +46,7 @@
     <label>FACEIT Data API key <span class="muted">(required for FACEIT data)</span>
       <input id="faceitKey" type="password" placeholder="Leave empty to keep current key"></label>
     <p class="hint">Free: <a href="https://developers.faceit.com" target="_blank" rel="noopener">developers.faceit.com</a> → App Studio → create app → API keys → <i id="faceitKeyType">Server side</i>.</p>
-    <label>Leetify API key <span class="muted">(optional, raises rate limit)</span>
+    <label>Leetify API key <span class="muted">(required by Leetify since Dec 2026; Sign in includes one if the site has it)</span>
       <input id="leetifyKey" type="password" placeholder="Leave empty to keep current key"></label>
     <p class="hint">Free: <a href="https://leetify.com/app/developer" target="_blank" rel="noopener">leetify.com/app/developer</a></p>
     </div>
@@ -56,6 +56,7 @@
       <ul class="hint" style="margin:6px 0 0;padding-left:18px">
         <li>A FACEIT key (Server side is fine) → secret <code>FACEIT_KEY_LOCKED</code>.</li>
         <li>A Google Gemini key for the <b>Ask AI</b> chat (free at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>) → secret <code>GEMINI_KEY_LOCKED</code>. Use the <b>same password</b> as the FACEIT key – one Sign in unlocks both, and the chat only appears when signed in.</li>
+        <li>A Leetify key (free at <a href="https://leetify.com/app/developer" target="_blank" rel="noopener">leetify.com/app/developer</a>; Leetify refuses requests without one) → secret <code>LEETIFY_KEY_LOCKED</code>, same password.</li>
       </ul>
       <label>Key to lock <input id="lockKeyInput" type="password" autocomplete="off"></label>
       <label>Password <span class="muted">(at least 14 characters – a phrase of 4–5 random words is ideal)</span>
