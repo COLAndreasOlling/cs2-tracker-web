@@ -1485,8 +1485,11 @@ $("#signinForm").onsubmit = async (e) => {
   e.preventDefault();
   $("#signinGo").disabled = true; $("#signinGo").textContent = "Checking…"; $("#signinErr").hidden = true;
   try {
-    await Engine.unlock($("#signinPw").value, $("#signinRemember").checked);
-    $("#signin").close(); refreshAfterAuth();
+    const res = await Engine.unlock($("#signinPw").value, $("#signinRemember").checked);
+    refreshAfterAuth();
+    if (res?.warnings?.length) { // signed in, but an extra key (Leetify / Ask AI) didn't open: say so instead of failing quietly
+      $("#signinErr").textContent = `Signed in to FACEIT. ${res.warnings.join(" ")}`; $("#signinErr").hidden = false;
+    } else $("#signin").close();
   } catch (err) { $("#signinErr").textContent = err.message; $("#signinErr").hidden = false; }
   finally { $("#signinGo").disabled = false; $("#signinGo").textContent = "Sign in"; $("#signinPw").value = ""; }
 };

@@ -86,16 +86,17 @@ const Engine = (() => {
     try { key = await decryptLocked(SITE_LOCKED_KEY, password); }
     catch (e) { throw new Error(e.message === "bad" ? "The site's locked key is damaged – lock it again and update the FACEIT_KEY_LOCKED secret." : "Wrong password."); }
     // the Ask AI chat's Gemini key, locked with the same password (optional; secret GEMINI_KEY_LOCKED)
+    const problems = []; // locked extra keys that don't open with this password: [name, "pw" | "bad", secret]
     let gemini = "";
     if (SITE_LOCKED_GEMINI.startsWith(LOCK_PREFIX)) {
       try { gemini = await decryptLocked(SITE_LOCKED_GEMINI, password); }
-      catch { console.warn("CS2 Tracker: the locked Gemini key doesn't open with this password – the Ask AI chat stays off."); }
+      catch (e) { console.warn("CS2 Tracker: the locked Gemini key doesn't open with this password – the Ask AI chat stays off."); problems.push(["Gemini (Ask AI)", e.message, "GEMINI_KEY_LOCKED"]); }
     }
     // the Leetify key, locked with the same password (optional; secret LEETIFY_KEY_LOCKED)
     let leetify = "";
     if (SITE_LOCKED_LEETIFY.startsWith(LOCK_PREFIX)) {
       try { leetify = await decryptLocked(SITE_LOCKED_LEETIFY, password); }
-      catch { console.warn("CS2 Tracker: the locked Leetify key doesn't open with this password – Leetify data needs your own key."); }
+      catch (e) { console.warn("CS2 Tracker: the locked Leetify key doesn't open with this password – Leetify data needs your own key."); problems.push(["Leetify", e.message, "LEETIFY_KEY_LOCKED"]); }
     }
     signOut();
     try {
@@ -105,6 +106,10 @@ const Engine = (() => {
       if (leetify) s.setItem(UNLOCKED_LEETIFY, leetify);
     } catch { throw new Error("This browser blocked storage, so the sign-in can't be kept."); }
     cache.clear();
+    // signed in to FACEIT either way; say which extra keys didn't open, and why
+    return { warnings: problems.map(([name, why, secret]) => why === "bad"
+      ? `${name}: the site's locked key is damaged – lock it again and update the secret ${secret}.`
+      : `${name}: the locked key doesn't open with this password – it was locked with a different one. Lock it again with your site password and update the secret ${secret}.`) };
   }
 
   function signOut() {
