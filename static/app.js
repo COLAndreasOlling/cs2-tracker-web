@@ -175,7 +175,8 @@ async function loadHome() {
   updateAuth(cfg);
   const faceitOk = cfg.signed_in ? "signed in" : cfg.faceit_builtin ? "built-in key" : "key set";
   const faceitMissing = cfg.faceit_lock ? "sign in to use FACEIT" : "no key – FACEIT data disabled";
-  $("#keyStatus").innerHTML = pill(cfg.faceit, "FACEIT", faceitMissing, faceitOk) + pill(cfg.leetify, "Leetify", "no key – works, lower rate limit");
+  $("#keyStatus").innerHTML = pill(cfg.faceit, "FACEIT", faceitMissing, faceitOk) + pill(cfg.leetify, "Leetify", cfg.faceit_lock ? "sign in or add a key – Leetify data disabled" : "no key – Leetify data disabled",
+    cfg.leetify_signed_in ? "signed in" : "key set");
   $("#trackedTitle").hidden = !tracked.length;
   $("#tracked").innerHTML = tracked.map((p) => `
     <div class="card" data-id="${esc(p.steam64)}">
