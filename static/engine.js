@@ -225,9 +225,11 @@ const Engine = (() => {
     // everything below only needs the player id: start it all at once (the loops further down pick up
     // these requests instead of sending them again)
     const warm = (path, params) => faceitGet(path, key, params).catch(() => null);
-    if (!since) warm(`/players/${pid}/games/cs2/stats`, { offset: 100, limit: 100 });
+    // light (extension match room): the last 100 matches and one page of history are enough - the game plan and map
+    // strength use the last 100 - so 5 FACEIT calls per player instead of 7
+    if (!since && !light) warm(`/players/${pid}/games/cs2/stats`, { offset: 100, limit: 100 });
     warm(`/players/${pid}/history`, { game: "cs2", offset: 0, limit: 100 });
-    warm(`/players/${pid}/history`, { game: "cs2", offset: 100, limit: 100 });
+    if (!light) warm(`/players/${pid}/history`, { game: "cs2", offset: 100, limit: 100 });
     warm(`/players/${pid}/bans`, { limit: 20 });
     warm(`/players/${pid}/stats/cs2`);
     try { raw.stats = await faceitGet(`/players/${pid}/stats/cs2`, key); }
@@ -239,7 +241,7 @@ const Engine = (() => {
       const seen = new Set(), idOf = (m) => (m.stats || m)["Match Id"] || (m.stats || m).match_id;
       const tsOf = (m) => Number(pick(m.stats || m, "Match Finished At", "Updated At", "Created At"));
       let byTime = false, unit = 1;
-      for (let pg = 0; pg < (since ? FACEIT_MAX_PAGES : 2); pg++) {
+      for (let pg = 0; pg < (since ? FACEIT_MAX_PAGES : light ? 1 : 2); pg++) {
         let page;
         const oldest = raw.matches.length ? tsOf(raw.matches[raw.matches.length - 1]) : NaN;
         try {
@@ -268,7 +270,7 @@ const Engine = (() => {
     raw.halves = light ? {} : await fetchHalves(raw.matches, pid, key); // light: skip ~60 per-match calls (extension hover cards)
     try { // match history: line-ups with every player's level, start/finish times, match type
       raw.history = [];
-      for (const offset of [0, 100]) {
+      for (const offset of light ? [0] : [0, 100]) {
         const page = (await faceitGet(`/players/${pid}/history`, key, { game: "cs2", offset, limit: 100 })).items || [];
         raw.history.push(...page);
         if (page.length < 100) break;
@@ -311,10 +313,12 @@ const Engine = (() => {
   }
 
   /** Half scores for the player's recent FACEIT matches: one call per match, cached for good. */
+  const HALVES_NEW_MAX = 30;
   async function fetchHalves(items, pid, key) {
     const cache = readJSON(HALVES_KEY, {}), out = {};
     const ids = items.map((it) => pick(it.stats || it, "Match Id")).filter(Boolean).slice(0, 60);
-    const todo = ids.filter((id) => !(`${id}|${pid}` in cache));
+    // at most 30 new calls per lookup: a player seen for the first time costs 30, not 60; the rest fill in on later visits
+    const todo = ids.filter((id) => !(`${id}|${pid}` in cache)).slice(0, HALVES_NEW_MAX);
     let i = 0;
     const worker = async () => {
       while (i < todo.length) {
